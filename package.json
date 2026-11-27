@@ -26,7 +26,8 @@
   "pi": {
     "extensions": [
       "./extensions/mario-companion/index.ts"
-    ]
+    ],
+    "image": "https://raw.githubusercontent.com/KyleLavorato/pi-mario-companion/main/docs/mario.png"
   },
   "files": [
     "extensions",
