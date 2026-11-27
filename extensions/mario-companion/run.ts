@@ -45,9 +45,11 @@ const GAP_ROWS = 2;
 /**
  * Rows of clear space above the blocks. The block bounces up a row at the moment
  * it is hit, which is also the moment the coin appears, so the coin needs enough
- * headroom to start on the lifted block's top edge and climb from there.
+ * headroom to start on the lifted block's top edge and climb from there. It has to
+ * be able to climb its full two rows and still fit: too little headroom and the
+ * coin gets clipped by the top of the band on the way up.
  */
-const COIN_HEADROOM = 4;
+const COIN_HEADROOM = 5;
 /** Row index of the row Mario's feet stand on, counted from the top of the band. */
 const FEET_ROW = MARIO_TALL - 1 + GAP_ROWS + BRICK_TALL + COIN_HEADROOM;
 export const BAND_HEIGHT = FEET_ROW + 1;
@@ -435,8 +437,11 @@ export class MarioRun implements Component {
         if (this.coin) {
             const progress = Math.min(1, (this.elapsed - this.coin.startedAt) / COIN_RISE_MS);
             // The block is a row higher while it bounces, so the coin starts with its
-            // bottom edge on that lifted top and climbs away from it.
-            const rise = Math.min(BRICK_TOP_ROW, Math.round(progress * 2));
+            // bottom edge on that lifted top and climbs away from it. The climb is
+            // capped so the whole coin stays inside the band; letting it run past the
+            // top row clipped the top third off the coin for the last part of the rise.
+            const climb = Math.max(0, BRICK_TOP_ROW - COIN_TALL);
+            const rise = Math.min(climb, Math.round(progress * 2));
             const spin = Math.floor((this.elapsed - this.coin.startedAt) / COIN_SPIN_MS) % COIN_SPIN.length;
             const sprite = COIN_SPIN[spin]!;
             const left = this.coin.centerColumn - Math.floor(columns(sprite) / 2);

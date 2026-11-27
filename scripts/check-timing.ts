@@ -9,7 +9,7 @@
  */
 
 import { BAND_HEIGHT, MarioRun, planBlocks, type MarioRunInternals } from "../extensions/mario-companion/run.ts";
-import { BLOCK_COLORS, countCells, fakeTui, layoutLines, overlayOptions } from "./harness.ts";
+import { BLOCK_COLORS, cells, countCells, fakeTui, layoutLines, overlayOptions } from "./harness.ts";
 
 const BLOCK_WIDE = 8;
 const MIN_GAP = 3;
@@ -104,6 +104,31 @@ while (state.elapsed < walkStartsAt + 8000) {
 const gaps = poseChanges.slice(1).map((at, index) => at - poseChanges[index]!);
 const average = gaps.reduce((total, gap) => total + gap, 0) / gaps.length;
 if (average < 150 || average > 400) throw new Error(`the walk pose holds for ${Math.round(average)}ms, which is outside the workable range`);
+
+// The coin has to stay whole for its entire climb. It used to run past the top of
+// the band and get clipped, which showed up as a coin with its top cut off.
+const COIN_COLORS = new Set(["175,135,0", "255,215,0"]);
+let coinRows = 0;
+const coinTimer = new MarioRun(fakeTui({ width: WIDTH, rows: ROWS, lines }), overlayOptions(), () => {});
+const coinState = coinTimer as unknown as MarioRunInternals;
+let sawCoinMidClimb = false;
+for (let step = 0; step < 20_000; step++) {
+    coinState.advance(33);
+    if (!coinState.coin) continue;
+    const frame = coinTimer.render(WIDTH);
+    const rows = new Set<number>();
+    frame.forEach((line, index) => {
+        for (const cell of cells(line)) {
+            if ((cell.fg !== undefined && COIN_COLORS.has(cell.fg)) || (cell.bg !== undefined && COIN_COLORS.has(cell.bg))) rows.add(index);
+        }
+    });
+    if (rows.size > coinRows) coinRows = rows.size;
+    const top = Math.min(...rows);
+    if (top === 0) sawCoinMidClimb = true;
+    if (rows.size !== 3) throw new Error(`the coin covers ${rows.size} rows at ${coinState.elapsed}ms, so it is being clipped`);
+}
+if (coinRows !== 3) throw new Error(`the coin never showed its full height, tallest was ${coinRows} rows`);
+if (!sawCoinMidClimb) throw new Error("the coin never reached the top of the band, so the climb was cut short");
 
 console.log(
     `timing ok: 2000 layouts with a ${narrowest} column minimum gap, blocks drop in at 0s/2s/4s, ` +
