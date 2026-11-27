@@ -9,7 +9,7 @@
  */
 
 import type { Component, OverlayOptions } from "@earendil-works/pi-tui";
-import marioExtension from "../extensions/mario-companion/index.ts";
+import marioExtension, { parseOptions } from "../extensions/mario-companion/index.ts";
 import type { MarioRunInternals } from "../extensions/mario-companion/run.ts";
 import { layoutLines } from "./harness.ts";
 
@@ -58,6 +58,29 @@ marioExtension({
 for (const event of ["session_start", "session_shutdown"]) {
     if (!handlers.has(event)) throw new Error(`the extension does not handle ${event}`);
 }
+// The debug flags: any number of them, in any order, and anything wrong comes back
+// as a message rather than a broken run.
+{
+    const cases: Array<[string[], unknown]> = [
+        [[], {}],
+        [["fast", "3"], { speed: 3 }],
+        [["fireworks", "6"], { fireworks: 6 }],
+        [["fast", "2", "fireworks", "3"], { speed: 2, fireworks: 3 }],
+        [["fireworks", "1"], { fireworks: 1 }],
+    ];
+    for (const [words, expected] of cases) {
+        const parsed = parseOptions(words);
+        if (typeof parsed === "string") throw new Error(`parseOptions(${words.join(" ")}) failed: ${parsed}`);
+        if (JSON.stringify(parsed) !== JSON.stringify(expected)) {
+            throw new Error(`parseOptions(${words.join(" ")}) gave ${JSON.stringify(parsed)}, expected ${JSON.stringify(expected)}`);
+        }
+    }
+    const rejected: string[][] = [["fast"], ["fast", "nope"], ["fast", "0"], ["fireworks", "2"], ["fireworks", "5"], ["bogus", "1"]];
+    for (const words of rejected) {
+        if (typeof parseOptions(words) !== "string") throw new Error(`parseOptions(${words.join(" ")}) should have been rejected`);
+    }
+}
+
 const command = commands.get("mario-run");
 if (!command) throw new Error("the mario-run command is not registered");
 if (!command.description) throw new Error("the command has no description");
@@ -149,6 +172,16 @@ const count = (list: readonly unknown[]) => list.length;
     ]);
     if (Date.now() - started > 200) throw new Error("the command handler waited for the animation");
     if (state.overlayOptions.length !== 1) throw new Error(`expected one overlay, got ${state.overlayOptions.length}`);
+
+    // The overlay hands back one line per screen row, so any maxHeight below that
+    // makes the renderer keep the top rows and drop everything drawn near the
+    // editor. That is exactly how the finish silently stopped showing up.
+    const rendered = (state.components[0] as unknown as { render(width: number): string[] }).render(WIDTH);
+    const maxHeight = state.overlayOptions[0]!.maxHeight;
+    if (typeof maxHeight === "number" && maxHeight < rendered.length) {
+        throw new Error(`the overlay clamps to ${maxHeight} rows but the animation draws ${rendered.length}, so the rest is dropped`);
+    }
+    if (rendered.length === 0) throw new Error("the animation handed back no rows at all");
 
     // A second run while one is on screen is skipped rather than stacked.
     await command.handler("", ctx);

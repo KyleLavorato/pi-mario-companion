@@ -8,7 +8,21 @@
  * one block. Those are structural, so they can be checked from the grids.
  */
 
-import { MARIO_JUMP, MARIO_WALK, RGB, BRICK, BRICK_USED, COIN_SPIN, columns, cellRows } from "../extensions/mario-companion/sprites.ts";
+import {
+    FIREWORK,
+    MARIO_JUMP,
+    MARIO_SLIDE,
+    MARIO_WALK,
+    RGB,
+    BRICK,
+    BRICK_USED,
+    COIN_SPIN,
+    DUST,
+    FLAG,
+    POLE,
+    columns,
+    cellRows,
+} from "../extensions/mario-companion/sprites.ts";
 
 const names: Record<string, { pixels: readonly string[] }> = {
     "walk A": MARIO_WALK[0]!,
@@ -19,6 +33,11 @@ const names: Record<string, { pixels: readonly string[] }> = {
     block: BRICK,
     "spent block": BRICK_USED,
     coin: COIN_SPIN[0]!,
+    flag: FLAG,
+    slide: MARIO_SLIDE,
+    dust: DUST,
+    spark: FIREWORK[0]!,
+    burst: FIREWORK[2]!,
 };
 
 for (const [name, sprite] of Object.entries(names)) {
@@ -111,6 +130,109 @@ for (const [name, sprite] of Object.entries({ "walk A": MARIO_WALK[0]!, "walk B"
         }
     }
 }
+
+// The pole reaches from the ground up past his cap, with the ball on top.
+if (POLE.pixels.length % 2 !== 0) throw new Error("the pole has to be an even number of pixels tall");
+if (columns(POLE) !== 1) throw new Error(`the pole should be one column wide, got ${columns(POLE)}`);
+if (POLE.pixels[0] !== "Q") throw new Error("the pole needs a ball on top");
+if (!POLE.pixels.slice(1).every((pixel) => pixel === "P")) throw new Error("the pole shaft should be one colour");
+
+// The flag hangs at the top of the shaft, and the shaft has to reach above it or
+// the pennant floats off the end.
+const FLAG_TOP_ROW = 1;
+if (cellRows(POLE) <= FLAG_TOP_ROW + cellRows(FLAG) - 1) {
+    throw new Error(`the pole is ${cellRows(POLE)} rows tall and the flag would reach row ${FLAG_TOP_ROW + cellRows(FLAG) - 1}, so it overhangs the top`);
+}
+const FRAME = columns(FIREWORK[0]!);
+if (FIREWORK.length < 4) throw new Error("a firework needs at least four frames to read as a burst");
+
+/**
+ * How far a sprite reaches across its grid, from its outermost painted pixel to the
+ * opposite one. A ring paints few cells but reaches a long way, which is the point.
+ */
+function paintedExtent(sprite: { pixels: readonly string[] }): { width: number; height: number } {
+    let left = Infinity;
+    let right = -Infinity;
+    let top = Infinity;
+    let bottom = -Infinity;
+    for (const [row, line] of sprite.pixels.entries()) {
+        for (const [column, cell] of [...line].entries()) {
+            if (cell === ".") continue;
+            left = Math.min(left, column);
+            right = Math.max(right, column);
+            top = Math.min(top, row);
+            bottom = Math.max(bottom, row);
+        }
+    }
+    if (right < left) return { width: 0, height: 0 };
+    return { width: right - left + 1, height: bottom - top + 1 };
+}
+
+const opening = paintedExtent(FIREWORK[0]!);
+if (opening.width > 6 || opening.height > 6) {
+    throw new Error(`the first frame is ${opening.width}x${opening.height}, which is a whole burst rather than its opening`);
+}
+const widest = Math.max(...FIREWORK.map((frame) => paintedExtent(frame).width));
+if (widest < 10) throw new Error(`the burst should be at least ten pixels across, widest frame is ${widest}`);
+
+// The burst has to grow: every frame reaches at least as far as the one before it.
+for (let index = 1; index < FIREWORK.length; index++) {
+    const previous = paintedExtent(FIREWORK[index - 1]!);
+    const current = paintedExtent(FIREWORK[index]!);
+    if (current.width < previous.width || current.height < previous.height) {
+        throw new Error(`firework frame ${index} is ${current.width}x${current.height} after ${previous.width}x${previous.height}, so it shrinks instead of expanding`);
+    }
+}
+
+// The last frame must not be a square. Its painted columns and rows have to differ,
+// or it is just a box outline with the middle missing.
+const closing = paintedExtent(FIREWORK[FIREWORK.length - 1]!);
+if (closing.width >= FRAME && closing.height >= FRAME) {
+    throw new Error("the last firework frame fills its grid, so it reads as a square; it should be a ring");
+}
+
+// The flag is a pennant: white cloth with the emblem in it, the point at the
+// top-left, the vertical edge against the pole, tapering row by row.
+const flagRows = FLAG.pixels;
+if (!flagRows.join("").includes("W") || !flagRows.join("").includes("P")) throw new Error("the flag needs both cloth and emblem");
+if (RGB.W!.join(",") !== "255,255,255") throw new Error("the flag cloth should be white");
+if (RGB.P!.join(",") !== "13,147,0") throw new Error(`the flag emblem should be the pole green, got ${RGB.P}`);
+if (flagRows[0]!.length !== columns(FLAG) || !flagRows[0]!.startsWith("W")) throw new Error("the flag's top edge should be its full width, starting at the point");
+if (!flagRows[flagRows.length - 1]!.endsWith("W")) throw new Error("the flag should come to a point at the pole");
+// The cone only ever loses columns from the left, one at a time, and never gains
+// them back. The emblem has to sit inside it with cloth on both sides, which is
+// what moving it off the taper edge was for.
+let previousFirst = 0;
+for (const [row, line] of flagRows.entries()) {
+    if (!line.endsWith("W")) throw new Error(`flag row ${row} does not reach the pole`);
+    const firstCloth = line.search(/[WP]/);
+    if (firstCloth < previousFirst) throw new Error(`flag row ${row} starts at ${firstCloth}, wider than the row above`);
+    if (firstCloth > previousFirst + 1) throw new Error(`flag row ${row} starts at ${firstCloth}, a step of more than one from ${previousFirst}`);
+    previousFirst = firstCloth;
+    const emblem = line.indexOf("P");
+    if (emblem === -1) continue;
+    if (emblem === 0) throw new Error(`the emblem on flag row ${row} has no cloth beside it, so it hangs off the taper`);
+    if (line[emblem - 1] !== "W" || line[line.lastIndexOf("P") + 1] !== "W") {
+        throw new Error(`the emblem on flag row ${row} does not have cloth either side of it`);
+    }
+}
+const flagRatio = flagRows.length / MARIO_WALK[0]!.pixels.length;
+if (flagRatio < 0.3 || flagRatio > 0.6) throw new Error(`the flag is ${(flagRatio * 100).toFixed(0)}% of Mario's height, the game has about 56%`);
+
+// The slide pose keeps his arm on the leading edge, which is the side the pole is
+// on, and his feet together.
+const slideRows = MARIO_SLIDE.pixels;
+// He comes down the near side of the pole, so the shaft is on his right and his
+// right arm is the one wrapped round it.
+const leadingColumn = MARIO_SLIDE.pixels[0]!.length - 1;
+const armRows = slideRows.map((row, index) => (row[leadingColumn] === "R" ? index : -1)).filter((index) => index >= 0);
+let longestArm = 0;
+let runLength = 0;
+for (const [index, row] of armRows.entries()) {
+    runLength = index > 0 && row === armRows[index - 1]! + 1 ? runLength + 1 : 1;
+    longestArm = Math.max(longestArm, runLength);
+}
+if (longestArm < 2) throw new Error(`the slide pose needs an arm down its leading edge, found rows ${armRows.join(",")}`);
 
 /** Every painted pixel has to be reachable from the head, four-connected. */
 function floatingPixels(grid: readonly string[]): number {
@@ -217,5 +339,6 @@ if (floatingPixels(MARIO_JUMP.pixels) > 0) throw new Error("the jump frame has p
 
 console.log(
     `${width}x${frame.pixels.length}px frames | eye two tall | ear notched in the hair | nose tip at column ${width - 1} | ` +
-        `${shoeCount} shoes reach past their legs and both sides lift | straps pinned | one brown | nothing floats`,
+        `${shoeCount} shoes reach past their legs and both sides lift | straps pinned | one brown | nothing floats | ` +
+        `pole, triangle flag, slide pose and fireworks ok`,
 );

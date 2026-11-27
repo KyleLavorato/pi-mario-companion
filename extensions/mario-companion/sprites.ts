@@ -35,6 +35,14 @@ export const RGB: Record<string, readonly [number, number, number]> = {
     B: [231, 94, 37], // question mark
     G: [203, 67, 42], // spent block fill
     N: [0, 0, 0], // corner studs
+    // The goal pole and its flag, sampled from the game: a green pole with a
+    // lighter ball on top, and a white flag carrying the #B53120 emblem.
+    P: [13, 147, 0], // pole shaft
+    Q: [126, 200, 80], // the ball at the top of the pole
+    W: [255, 255, 255], // flag cloth
+    U: [138, 138, 138], // dust
+    A: [252, 160, 68], // firework orange
+    I: [248, 56, 0], // firework red
 };
 
 interface AnsiColor {
@@ -256,6 +264,153 @@ export const MARIO_JUMP: Sprite = mario(ARMS_NEUTRAL, [
     "..KKK.KKK.",
     "..........",
 ]);
+
+/**
+ * The goal pole: a green shaft with a ball on top, one pixel wide so it reads as a
+ * pole rather than a wall. Sixteen cell rows, so it runs from just under the top of
+ * the band down to the row Mario stands on.
+ */
+export const POLE: Sprite = {
+    pixels: ["Q", ...Array.from({ length: 35 }, () => "P")],
+};
+
+/**
+ * The Mushroom Kingdom flag: a white pennant, pointed at the top-left with the
+ * vertical edge against the pole, and the emblem in the same green as the shaft.
+ * Six by six pixels, about two thirds of Mario's height, which is what the original
+ * sprite is.
+ */
+export const FLAG: Sprite = {
+    pixels: [
+        "WWWWWWWW",
+        ".WWWPPWW",
+        "..WWPPWW",
+        "...WWWWW",
+        "....WWWW",
+        ".....WWW",
+        "......WW",
+        ".......W",
+    ],
+};
+
+/**
+ * Hanging off the pole: body against it on his right, legs together, and the strip of
+ * shirt down his right edge is the arm wrapped round the shaft. He comes down the
+ * near side of the pole, hugging it, the way the game does it.
+ */
+export const MARIO_SLIDE: Sprite = {
+    pixels: [
+        "...RRRR...",
+        "..RRRRRRRR",
+        "..HHHSSS..",
+        ".HSHSSESS.",
+        ".HSHSSESSS",
+        ".HHSSSSHSR",
+        "...SSHHH.R",
+        ".RRRRRRRRR",
+        ".RRROORRR.",
+        "..OOOOOO..",
+        "..OO..OO..",
+        "..OO..OO..",
+        "..KKK.KKK.",
+        "..........",
+    ],
+};
+
+/**
+ * A firework burst in five frames, twelve pixels across, drawn the way the level-end
+ * bursts in the game are: a white core ringed in orange and shelled in red. It grows
+ * from a speck to a small circle, then a bigger one, then the full burst, and the
+ * last frame blows the shell out into a hollow ring with the middle empty.
+ */
+const FIREWORK_SPECK: Sprite = {
+    pixels: [
+        "............",
+        "............",
+        "............",
+        "............",
+        "............",
+        ".....WW.....",
+        ".....WW.....",
+        "............",
+        "............",
+        "............",
+        "............",
+        "............",
+    ],
+};
+const FIREWORK_SMALL: Sprite = {
+    pixels: [
+        "............",
+        "............",
+        "............",
+        "............",
+        "....AAAA....",
+        "....AWWA....",
+        "....AWWA....",
+        "....AAAA....",
+        "............",
+        "............",
+        "............",
+        "............",
+    ],
+};
+const FIREWORK_MEDIUM: Sprite = {
+    pixels: [
+        "............",
+        "............",
+        "............",
+        "....AAAA....",
+        "...AWWWWA...",
+        "...AWWWWA...",
+        "...AWWWWA...",
+        "...AWWWWA...",
+        "....AAAA....",
+        "............",
+        "............",
+        "............",
+    ],
+};
+const FIREWORK_BURST: Sprite = {
+    pixels: [
+        "............",
+        "....I..I....",
+        "...IIIIII...",
+        "..IIAAAAII..",
+        ".IIAWWWWAII.",
+        ".IAWWWWWWAI.",
+        ".IAWWWWWWAI.",
+        ".IIAWWWWAII.",
+        "..IIAAAAII..",
+        "...IIIIII...",
+        "....I..I....",
+        "............",
+    ],
+};
+const FIREWORK_OPEN: Sprite = {
+    pixels: [
+        "............",
+        "...A....A...",
+        "..I......I..",
+        "............",
+        ".A........A.",
+        "............",
+        "............",
+        ".A........A.",
+        "............",
+        "..I......I..",
+        "...A....A...",
+        "............",
+    ],
+};
+
+/** The burst, in order. */
+export const FIREWORK: readonly Sprite[] = [FIREWORK_SPECK, FIREWORK_SMALL, FIREWORK_MEDIUM, FIREWORK_BURST, FIREWORK_OPEN];
+
+/** A puff of dust kicked up on landing. */
+export const DUST: Sprite = {
+    pixels: ["UU", "UU"],
+};
 
 /**
  * The coin is a tall oval, four by six pixels, so it reads as a coin rather than

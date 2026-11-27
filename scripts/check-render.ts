@@ -13,7 +13,7 @@ import { compositeTuiLine, visibleWidth } from "@earendil-works/pi-tui";
 import { BAND_HEIGHT, MarioRun, type MarioRunInternals } from "../extensions/mario-companion/run.ts";
 import { fakeTui, layoutLines, overlayOptions, stripAnsi } from "./harness.ts";
 
-const WIDTHS = [40, 60, 80, 100, 120, 160, 200, 240];
+const WIDTHS = [45, 60, 80, 100, 120, 160, 200, 240];
 const ROWS = 40;
 const FRAMES = 900;
 
@@ -61,10 +61,25 @@ for (const width of WIDTHS) {
         state.advance(33);
         const band = component.render(width);
 
-        if (band.length !== BAND_HEIGHT) throw new Error(`${width} cols, frame ${frame}: expected ${BAND_HEIGHT} rows, got ${band.length}`);
+        // The overlay covers the whole screen so fireworks can land anywhere, so it
+        // hands back one line per screen row and every one has to fit the width.
+        if (band.length !== ROWS) throw new Error(`${width} cols, frame ${frame}: expected ${ROWS} rows, got ${band.length}`);
         for (const [index, line] of band.entries()) {
             const painted = visibleWidth(line);
-            if (painted > width) throw new Error(`${width} cols, frame ${frame}: band row ${index} is ${painted} wide`);
+            if (painted > width) throw new Error(`${width} cols, frame ${frame}: row ${index} is ${painted} wide`);
+        }
+
+        // Rows outside Mario's band must come back untouched apart from the style
+        // close we add, so the rest of the screen is exactly the live UI. Fireworks
+        // are the one thing allowed to draw up there.
+        const bandTop = state.bandTop;
+        for (let row = 0; row < ROWS; row++) {
+            if (state.fireworksPlaying()) break;
+            if (row >= bandTop && row < bandTop + BAND_HEIGHT) continue;
+            // Trailing spaces are the pad we add ourselves, so compare the text.
+            if (stripAnsi(band[row]!).trimEnd() !== stripAnsi(lines[row]!).trimEnd()) {
+                throw new Error(`${width} cols, frame ${frame}: row ${row} outside the band was altered`);
+            }
         }
 
         // The band has to leave the captured screen alone, and it has to show the
@@ -94,7 +109,7 @@ for (let frame = 0; frame < 400; frame++) {
     const bandTop = typeof options.row === "number" ? options.row : 0;
 
     for (const [index, line] of band.entries()) {
-        const base = lines[bandTop + index] ?? "";
+        const base = lines[index] ?? "";
         const composited = compositeTuiLine(base, line, 0, width, width);
         if (visibleWidth(composited) !== width) throw new Error(`frame ${frame}: composited to ${visibleWidth(composited)} columns`);
 

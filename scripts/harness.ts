@@ -48,9 +48,9 @@ export function fakeTui(options: { width: number; rows: number; lines?: string[]
     return tui as unknown as FakeTui;
 }
 
-/** The overlay options the extension hands to `ui.custom`. */
+/** The overlay options the extension hands to `ui.custom`, mirroring index.ts. */
 export function overlayOptions(): OverlayOptions {
-    return { row: 0, col: 0, width: "100%", maxHeight: 20, nonCapturing: true };
+    return { row: 0, col: 0, width: "100%", nonCapturing: true };
 }
 
 /** Split one rendered line into cells, tracking foreground and background. */
@@ -107,6 +107,13 @@ const LETTERS: Record<string, string> = {
     "254,167,77": "f", // question block fill
     "231,94,37": "b", // question mark
     "203,67,42": "g", // spent block fill
+    "13,147,0": "p", // pole shaft
+    "126,200,80": "o", // the ball on top of the pole
+    "255,255,255": "W", // flag cloth
+    "181,49,32": "m", // flag emblem
+    "138,138,138": "u", // dust
+    "252,160,68": "a", // firework orange
+    "248,56,0": "i", // firework red
 };
 
 /** Render a frame back to pixel art, two lines per cell row. */

@@ -25,9 +25,14 @@ import {
     BRICK_USED,
     CELL_RESET,
     COIN_SPIN,
+    DUST,
+    FLAG,
+    FIREWORK,
     MARIO_JUMP,
+    MARIO_SLIDE,
     MARIO_WALK,
     MARIO_WALK_A,
+    POLE,
     type Sprite,
     cellRows,
     columns,
@@ -55,6 +60,50 @@ const FEET_ROW = MARIO_TALL - 1 + GAP_ROWS + BRICK_TALL + COIN_HEADROOM;
 export const BAND_HEIGHT = FEET_ROW + 1;
 const MARIO_TOP_ROW = FEET_ROW - MARIO_TALL + 1;
 const BRICK_TOP_ROW = MARIO_TOP_ROW - GAP_ROWS - BRICK_TALL;
+
+const POLE_TALL = cellRows(POLE);
+const POLE_WIDE = columns(POLE);
+const FLAG_WIDE = columns(FLAG);
+const FLAG_TALL = cellRows(FLAG);
+/** The pole runs from this row down to the ground. */
+export const POLE_TOP_ROW = FEET_ROW - POLE_TALL + 1;
+/**
+ * Columns kept clear on the right so a block never lands on the pole, and so there
+ * is room for the pole and for Mario hanging off its right hand side.
+ */
+/** Columns left free at the right edge, past the pole. */
+const POLE_MARGIN = 3;
+/**
+ * How high he grabs it, in rows above the ground. High enough that his cap passes
+ * the flag on the way up, so he goes down the near side of the shaft past it.
+ */
+const GRAB_ROWS = 9;
+/** Columns short of the pole that he takes off from, so the leap has an arc to it. */
+const JUMP_RUN_UP = 4;
+/**
+ * Columns kept clear on the right: the pole, the margin past it, and the lane Mario
+ * takes off from and stands in, so a block never ends up under any of it.
+ */
+const POLE_RESERVE = POLE_MARGIN + POLE_WIDE + MARIO_WIDE + JUMP_RUN_UP - BRICK_WIDE;
+/** How long the jump up to the pole takes, and then the slide back down. */
+const GRAB_MS = 800;
+const SLIDE_MS = 1400;
+/** The flag hangs here, just under the ball, and comes down to there. */
+export const FLAG_TOP_ROW = 1;
+const FLAG_BOTTOM_ROW = FEET_ROW - FLAG_TALL;
+/** How long a landing puff lasts. */
+const DUST_MS = 160;
+/** Chance of fireworks at all once he has the flag, and the sizes they come in. */
+const FIREWORK_CHANCE = 1 / 3;
+const FIREWORK_COUNTS = [1, 3, 6];
+/** How long one burst lasts, and how long the gaps between them. */
+const FIREWORK_MS = 1300;
+const FIREWORK_FRAME_MS = FIREWORK_MS / FIREWORK.length;
+const FIREWORK_STAGGER_MS = 1500;
+/** A beat after he leaves the screen before the first one goes up. */
+const FIREWORK_DELAY_MS = 400;
+/** Bursts stay in the top this-many-thirds of the screen. */
+export const FIREWORK_SKY = 2;
 
 /**
  * Close the two attributes that visibly bleed across blank cells: strikethrough
@@ -94,6 +143,17 @@ const BRICK_POSITIONS = [0.28, 0.56, 0.84];
 const BLOCK_COUNT = 3;
 /** Smallest clear gap between two blocks, in columns. */
 const BLOCK_MIN_GAP = 3;
+/** Where the pole stands for a given terminal width. */
+export function poleColumnFor(width: number): number {
+    return Math.max(1, width - POLE_MARGIN - POLE_WIDE);
+}
+
+/**
+ * Below this the blocks, the gaps between them and the pole cannot all fit on the
+ * row, so the animation does not run at all rather than overlap itself.
+ */
+export const MIN_WIDTH = BLOCK_COUNT * BRICK_WIDE + (BLOCK_COUNT - 1) * BLOCK_MIN_GAP + POLE_RESERVE + 2;
+
 /** How long after the previous one each block drops in. */
 const BLOCK_INTERVAL_MS = 2000;
 /** A beat after the last block lands before Mario sets off. */
@@ -108,7 +168,7 @@ const WALK_DELAY_MS = 600;
  * them, which looks broken even though nothing overlaps.
  */
 export function planBlocks(width: number, count = BLOCK_COUNT): number[] {
-    const usable = Math.max(0, width - BRICK_WIDE);
+    const usable = Math.max(0, width - BRICK_WIDE - POLE_RESERVE);
     const band = usable / count;
     const columns: number[] = [];
 
@@ -139,6 +199,21 @@ interface Brick {
     hit: boolean;
     /** Elapsed time of the last bump, or -1 when it is sitting still. */
     bumpedAt: number;
+}
+
+/** Debug overrides for one run. */
+export interface RunOptions {
+    /** Multiplier on the animation speed. */
+    speed?: number;
+    /** Force a firework count instead of leaving it to the one in three chance. */
+    fireworks?: number;
+}
+
+interface Firework {
+    /** Absolute screen row and column of the burst. */
+    row: number;
+    column: number;
+    startedAt: number;
 }
 
 interface Coin {
@@ -200,12 +275,18 @@ function findGroundRow(lines: readonly string[]): number {
 export interface MarioRunInternals {
     advance(delta: number): void;
     elapsed: number;
-    phase: "walk" | "jump";
+    phase: "walk" | "jump" | "grab" | "slide";
+    bandTop: number;
+    flagRow(): number;
+    fireworks: ReadonlyArray<{ row: number; column: number; startedAt: number }>;
+    fireworksPlaying(): boolean;
     marioColumn: number;
     walkStartsAt: number;
     bricks: ReadonlyArray<{ column: number; appearsAt: number; hit: boolean }>;
     coin: { centerColumn: number; startedAt: number } | undefined;
-    jumpLift(): number;
+    poleColumn: number;
+    poleShownAt: number;
+    lift(): number;
     walkFrame(): { pixels: readonly string[] };
 }
 
@@ -222,7 +303,7 @@ export class MarioRun implements Component {
     private done = false;
 
     private marioColumn = -MARIO_WIDE;
-    private phase: "walk" | "jump" = "walk";
+    private phase: "walk" | "jump" | "grab" | "slide" = "walk";
     private jumpElapsed = 0;
     private hit = false;
     private jumpingBrick = -1;
@@ -231,16 +312,37 @@ export class MarioRun implements Component {
     private bandTop = 0;
     /** When the last block lands, after which Mario starts walking. */
     private readonly walkStartsAt: number;
+    /** Where the goal pole stands, and when it appeared, or -1 while it is hidden. */
+    private poleColumn: number;
+    private poleShownAt = -1;
+    /** Elapsed time within the slide down the pole. */
+    private slideElapsed = 0;
+    /** How far down the pole the flag has slid. */
+    private flagRowValue = FLAG_TOP_ROW;
+    /** He only rides the pole once; after landing he walks past it. */
+    private slid = false;
+    /** Landing puff: when it started and where it sits, or -1 when there is none. */
+    private dustAt = -1;
+    private dustColumn = 0;
+    /** Bursts set off once he has walked off. */
+    private fireworks: Firework[] = [];
+    /** Whether this run's firework count has been decided yet. */
+    private fireworksResolved = false;
+    /** Terminal height from the last render, so bursts land inside the screen. */
+    private screenHeight: number;
+    private readonly options: RunOptions;
     /** Undo for the patched hasOverlay probe. */
     private restoreOverlayProbe: (() => void) | undefined;
     /** Last clean layout, held for the odd frame where the renderer has none. */
     private lastLayout: string[] = [];
 
-    constructor(tui: TUI, overlayOptions: OverlayOptions, finish: () => void) {
+    constructor(tui: TUI, overlayOptions: OverlayOptions, finish: () => void, options: RunOptions = {}) {
         this.tui = tui;
         this.overlayOptions = overlayOptions;
         this.finish = finish;
+        this.options = options;
         this.width = Math.max(1, tui.terminal.columns);
+        this.screenHeight = Math.max(BAND_HEIGHT, tui.terminal.rows);
         this.bricks = planBlocks(this.width).map((column, index) => ({
             column,
             appearsAt: index * BLOCK_INTERVAL_MS,
@@ -248,6 +350,9 @@ export class MarioRun implements Component {
             bumpedAt: -1,
         }));
         this.walkStartsAt = (this.bricks.length - 1) * BLOCK_INTERVAL_MS + WALK_DELAY_MS;
+        // He hugs the near side of the pole, so the only thing that has to fit to the
+        // right of it is the margin at the edge.
+        this.poleColumn = poleColumnFor(this.width);
     }
 
     /** Start the clock. Call once, after the overlay is on screen. */
@@ -304,7 +409,8 @@ export class MarioRun implements Component {
         this.tui.requestRender();
     }
 
-    private advance(delta: number): void {
+    private advance(deltaMs: number): void {
+        const delta = deltaMs * (this.options.speed ?? 1);
         this.elapsed += delta;
         // Nothing moves until the blocks have finished dropping in; Mario is still
         // off screen to the left and the blocks are still appearing.
@@ -313,7 +419,35 @@ export class MarioRun implements Component {
         }
         const step = (COLUMNS_PER_SECOND * delta) / 1000;
 
-        if (this.phase === "walk") {
+        // The pole turns up once the last block has been hit, so the finish is
+        // waiting for him when he gets there.
+        if (this.poleShownAt < 0 && this.bricks.every((brick) => brick.hit)) {
+            this.poleShownAt = this.elapsed;
+        }
+
+        if (this.phase === "grab") {
+            // He takes off a few columns back and arcs across onto the near side of the
+            // shaft. Vertical eases out so he settles at the top, horizontal is steady
+            // so it reads as a leap rather than a hop.
+            this.slideElapsed += delta;
+            const progress = Math.min(1, this.slideElapsed / GRAB_MS);
+            this.marioColumn = this.poleColumn - MARIO_WIDE - JUMP_RUN_UP + JUMP_RUN_UP * progress;
+            if (this.slideElapsed >= GRAB_MS) {
+                this.phase = "slide";
+                this.slideElapsed = 0;
+                this.marioColumn = this.poleColumn - MARIO_WIDE;
+            }
+        } else if (this.phase === "slide") {
+            this.slideElapsed += delta;
+            // The flag comes down with him, all the way to the bottom of the shaft.
+            const progress = Math.min(1, this.slideElapsed / SLIDE_MS);
+            this.flagRowValue = Math.round(FLAG_TOP_ROW + (FLAG_BOTTOM_ROW - FLAG_TOP_ROW) * progress);
+            if (this.slideElapsed >= SLIDE_MS) {
+                this.phase = "walk";
+                this.slid = true;
+                this.kickUpDust();
+            }
+        } else if (this.phase === "walk") {
             this.marioColumn += step;
             const next = this.nextBrick();
             if (next !== -1 && this.marioColumn + MARIO_WIDE / 2 >= this.bricks[next]!.column + BRICK_WIDE / 2) {
@@ -321,6 +455,12 @@ export class MarioRun implements Component {
                 this.jumpElapsed = 0;
                 this.hit = false;
                 this.jumpingBrick = next;
+            } else if (!this.slid && this.poleShownAt >= 0 && this.marioColumn >= this.poleColumn - MARIO_WIDE - JUMP_RUN_UP) {
+                // Far enough back to have a run at it. He leaps up and hugs the near
+                // side of the shaft on the way down.
+                this.phase = "grab";
+                this.slideElapsed = 0;
+                this.marioColumn = this.poleColumn - MARIO_WIDE - JUMP_RUN_UP;
             }
         } else {
             this.jumpElapsed += delta;
@@ -335,6 +475,7 @@ export class MarioRun implements Component {
             if (this.jumpElapsed >= JUMP_MS) {
                 this.phase = "walk";
                 this.jumpingBrick = -1;
+                this.kickUpDust();
             }
         }
 
@@ -342,8 +483,52 @@ export class MarioRun implements Component {
             this.coin = undefined;
         }
         if (this.marioColumn > this.width + MARIO_WIDE) {
-            this.finishOnce();
+            // Off the screen: only now does the finale start, and the run waits for
+            // the last burst before it clears.
+            this.startFireworks();
+            if (!this.fireworksPlaying()) {
+                this.finishOnce();
+            }
         }
+    }
+
+    /**
+     * Set off the fireworks, if this run gets any. One run in three does, and then
+     * it is one, three or six bursts, each at its own spot on the screen. A debug
+     * count skips the chance. This is called once he has walked off, so the finale
+     * plays to an empty stage rather than over the top of him leaving.
+     */
+    private startFireworks(): void {
+        if (this.fireworksResolved) {
+            return;
+        }
+        this.fireworksResolved = true;
+        const forced = this.options.fireworks;
+        const count = forced !== undefined ? forced : Math.random() < FIREWORK_CHANCE ? FIREWORK_COUNTS[Math.floor(Math.random() * FIREWORK_COUNTS.length)]! : 0;
+        const widest = Math.max(...FIREWORK.map(columns));
+        const tallest = Math.max(...FIREWORK.map(cellRows));
+        // Down to two thirds of the screen at most, so they burst in the sky rather
+        // than over the blocks and the editor.
+        const skyline = Math.floor((this.screenHeight * FIREWORK_SKY) / 3) - tallest;
+        const first = this.elapsed + FIREWORK_DELAY_MS;
+        for (let index = 0; index < count; index++) {
+            this.fireworks.push({
+                row: 1 + Math.floor(Math.random() * Math.max(1, skyline)),
+                column: Math.floor(Math.random() * Math.max(1, this.width - widest)),
+                startedAt: first + index * FIREWORK_STAGGER_MS,
+            });
+        }
+    }
+
+    /** True while a burst is going or still to come, so the run waits for the lot. */
+    private fireworksPlaying(): boolean {
+        return this.fireworks.some((firework) => this.elapsed < firework.startedAt + FIREWORK_MS);
+    }
+
+    /** Leave a puff of dust at his feet for a moment. */
+    private kickUpDust(): void {
+        this.dustAt = this.elapsed;
+        this.dustColumn = Math.round(this.marioColumn);
     }
 
     /** Index of the next brick he has not jumped at yet. */
@@ -360,15 +545,33 @@ export class MarioRun implements Component {
         this.finish();
     }
 
-    private jumpLift(): number {
-        if (this.phase !== "jump") {
-            return 0;
+    /** How far above the ground he is: the jump arc, or the slide down the pole. */
+    /** Where the flag sits. It stays there once it has come down. */
+    flagRow(): number {
+        return this.flagRowValue;
+    }
+
+    private lift(): number {
+        if (this.phase === "jump") {
+            const progress = Math.min(1, this.jumpElapsed / JUMP_MS);
+            return Math.round(JUMP_ROWS * Math.sin(Math.PI * progress));
         }
-        const progress = Math.min(1, this.jumpElapsed / JUMP_MS);
-        return Math.round(JUMP_ROWS * Math.sin(Math.PI * progress));
+        if (this.phase === "grab") {
+            // Ease out: quick off the ground, settling as he reaches the top.
+            const progress = Math.min(1, this.slideElapsed / GRAB_MS);
+            return Math.round(GRAB_ROWS * Math.sin((Math.PI / 2) * progress));
+        }
+        if (this.phase === "slide") {
+            const progress = Math.min(1, this.slideElapsed / SLIDE_MS);
+            return Math.max(0, Math.round(GRAB_ROWS * (1 - progress)));
+        }
+        return 0;
     }
 
     private walkFrame(): Sprite {
+        if (this.phase === "grab" || this.phase === "slide") {
+            return MARIO_SLIDE;
+        }
         if (this.phase === "jump") {
             return MARIO_JUMP;
         }
@@ -381,31 +584,35 @@ export class MarioRun implements Component {
         const lines = captured.length > 0 ? captured : this.lastLayout;
         this.lastLayout = lines;
         if (lines.length === 0) {
-            return new Array<string>(BAND_HEIGHT).fill("");
+            return [];
         }
         this.width = Math.max(1, width);
         const height = Math.max(lines.length, this.tui.terminal.rows, BAND_HEIGHT);
+        this.screenHeight = height;
         const ground = findGroundRow(lines);
+        // Mario's band, clamped so it always fits on screen.
         const bandTop = Math.max(0, Math.min(ground - FEET_ROW, height - BAND_HEIGHT));
         this.bandTop = bandTop;
-        // The renderer reads these options again after this render returns, so the
-        // band follows the prompt box if the editor grows or the transcript scrolls.
-        this.overlayOptions.row = bandTop;
+        // The overlay covers the whole screen so fireworks can land anywhere on it,
+        // and the band is just where Mario walks. Every row is passed through, so
+        // outside the band it is the live UI, untouched.
+        this.overlayOptions.row = 0;
 
         const frame: string[] = [];
-        for (let row = 0; row < BAND_HEIGHT; row++) {
+        for (let row = 0; row < height; row++) {
             // Close strike and underline at the end of the captured text, then pad the
             // row out to the full width ourselves. Everything the compositor would add
             // after that point (the gap before a sprite, the width padding) otherwise
             // inherits the attribute: a struck-through todo row painted a rule right
             // across the screen, which looked like lines dragged out of the todo list.
-            const baseLine = lines[bandTop + row] ?? "";
+            const baseLine = lines[row] ?? "";
             const pad = Math.max(0, width - visibleWidth(baseLine));
             frame.push(baseLine + STYLE_CLOSE + " ".repeat(pad));
         }
 
-        const paint = (sprite: Sprite, cellRow: number, bandRow: number, column: number): void => {
-            if (bandRow < 0 || bandRow >= BAND_HEIGHT) {
+        /** Paint one cell row of a sprite at an absolute screen row. */
+        const paint = (sprite: Sprite, cellRow: number, screenRow: number, column: number): void => {
+            if (screenRow < 0 || screenRow >= height) {
                 return;
             }
             const from = Math.max(0, -column);
@@ -413,13 +620,17 @@ export class MarioRun implements Component {
             if (to <= from) {
                 return;
             }
-            let line = frame[bandRow]!;
+            let line = frame[screenRow]!;
             for (const run of renderCellRow(sprite, cellRow, from, to)) {
                 const start = column + run.column;
                 const text = run.cells.join("") + CELL_RESET;
                 line = compositeTuiLine(line, text, start, run.cells.length, width);
             }
-            frame[bandRow] = line;
+            frame[screenRow] = line;
+        };
+        /** Paint at a row counted from the top of Mario's band. */
+        const paintBand = (sprite: Sprite, cellRow: number, bandRow: number, column: number): void => {
+            paint(sprite, cellRow, bandTop + bandRow, column);
         };
 
         for (const brick of this.bricks) {
@@ -430,7 +641,18 @@ export class MarioRun implements Component {
             const bumped = brick.bumpedAt >= 0 && this.elapsed - brick.bumpedAt < BUMP_MS;
             const sprite = brick.hit ? BRICK_USED : BRICK;
             for (let row = 0; row < BRICK_TALL; row++) {
-                paint(sprite, row, BRICK_TOP_ROW - (bumped ? 1 : 0) + row, brick.column);
+                paintBand(sprite, row, BRICK_TOP_ROW - (bumped ? 1 : 0) + row, brick.column);
+            }
+        }
+
+        // The goal pole, with its flag coming down the left of the shaft. Drawn over
+        // the blocks so the flag is never hidden by one while it descends.
+        if (this.poleShownAt >= 0) {
+            for (let row = 0; row < POLE_TALL; row++) {
+                paintBand(POLE, row, POLE_TOP_ROW + row, this.poleColumn);
+            }
+            for (let row = 0; row < FLAG_TALL; row++) {
+                paintBand(FLAG, row, this.flagRow() + row, this.poleColumn - FLAG_WIDE);
             }
         }
 
@@ -446,16 +668,36 @@ export class MarioRun implements Component {
             const sprite = COIN_SPIN[spin]!;
             const left = this.coin.centerColumn - Math.floor(columns(sprite) / 2);
             for (let row = 0; row < COIN_TALL; row++) {
-                paint(sprite, row, BRICK_TOP_ROW - COIN_TALL - rise + row, left);
+                paintBand(sprite, row, BRICK_TOP_ROW - COIN_TALL - rise + row, left);
             }
+        }
+
+        // Landing puff, kicked out to either side of his feet. Drawn before him so
+        // it sits behind his shoes rather than stamping over them.
+        if (this.dustAt >= 0 && this.elapsed - this.dustAt < DUST_MS) {
+            paintBand(DUST, 0, FEET_ROW, this.dustColumn);
+            paintBand(DUST, 0, FEET_ROW, this.dustColumn + MARIO_WIDE - columns(DUST));
         }
 
         // He only appears once the last block has landed.
         if (this.elapsed >= this.walkStartsAt) {
             const sprite = this.walkFrame();
-            const top = MARIO_TOP_ROW - this.jumpLift();
+            const top = MARIO_TOP_ROW - this.lift();
             for (let row = 0; row < MARIO_TALL; row++) {
-                paint(sprite, row, top + row, Math.round(this.marioColumn));
+                paintBand(sprite, row, top + row, Math.round(this.marioColumn));
+            }
+        }
+
+        // Fireworks go off wherever they landed, anywhere on the screen.
+        for (const firework of this.fireworks) {
+            const age = this.elapsed - firework.startedAt;
+            if (age < 0 || age >= FIREWORK_MS) {
+                continue;
+            }
+            const index = Math.min(FIREWORK.length - 1, Math.floor(age / FIREWORK_FRAME_MS));
+            const sprite = FIREWORK[index]!;
+            for (let row = 0; row < cellRows(sprite); row++) {
+                paint(sprite, row, firework.row + row, firework.column);
             }
         }
 
